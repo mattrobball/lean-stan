@@ -4,7 +4,7 @@ set of package roots rather than a single prefix.
 
 Usage (from the downstream project directory):
   lake exe stan_boundary --root <Pkg> [--root <Pkg> ...]
-    [--exclude <Prefix> ...] [--env <Module>] <targetDecl> <outputPath>
+    [--exclude <Prefix> ...] [--env <Module>] <targetDecl> [<targetDecl> ...] <outputPath>
 
 Declarations under any `--root` are inlined with proofs replaced by `sorry`.
 Everything else is imported and trusted as given. Name every in-house package
@@ -35,7 +35,7 @@ structure Args where
   roots : Array Name := #[]
   excludes : Array Name := #[]
   env? : Option Name := none
-  target : Option Name := none
+  targets : Array Name := #[]
   output : Option System.FilePath := none
 
 partial def parseArgs : List String → Args → Except String Args
@@ -54,13 +54,15 @@ partial def parseArgs : List String → Args → Except String Args
       if v.startsWith "--" then
         if rest.isEmpty then .error s!"flag '{v}' given without a value"
         else .error s!"unknown flag '{v}'"
-      else if acc.target.isNone then parseArgs rest { acc with target := some v.toName }
-      else if acc.output.isNone then parseArgs rest { acc with output := some v }
-      else .error s!"unexpected extra argument '{v}'"
+      -- Every positional but the last is a target; the last is the output
+      -- path. Multiple targets emit the union of their statement closures,
+      -- which is what a project publishing several theorems needs.
+      else if rest.isEmpty then parseArgs rest { acc with output := some v }
+      else parseArgs rest { acc with targets := acc.targets.push v.toName }
 
 def usage : String :=
   "Usage: lake exe stan_boundary --root <Pkg> [--root <Pkg> ...] \
-   [--exclude <Prefix> ...] [--env <Module>] <targetDecl> <outputPath>"
+   [--exclude <Prefix> ...] [--env <Module>] <targetDecl> [<targetDecl> ...] <outputPath>"
 
 unsafe def main (args : List String) : IO UInt32 := do
   match parseArgs args {} with
@@ -73,18 +75,18 @@ unsafe def main (args : List String) : IO UInt32 := do
       IO.eprintln "error: at least one --root is required"
       IO.eprintln usage
       return 1
-    let some target := a.target
-      | IO.eprintln "error: no target declaration given"
-        IO.eprintln usage
-        return 1
+    if a.targets.isEmpty then
+      IO.eprintln "error: no target declaration given"
+      IO.eprintln usage
+      return 1
     let some output := a.output
       | IO.eprintln "error: no output path given"
         IO.eprintln usage
         return 1
     let envRoot := match a.env? with
       | some m => m
-      | none => (a.roots.find? (·.isPrefixOf target)).getD a.roots[0]!
+      | none => (a.roots.find? (·.isPrefixOf a.targets[0]!)).getD a.roots[0]!
     IO.eprintln s!"Loading environment from: {envRoot}"
     let env ← loadProjectEnv envRoot
-    emitBoundary env a.roots target output a.excludes
+    emitBoundary env a.roots a.targets output a.excludes
     return 0
